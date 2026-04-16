@@ -1,0 +1,142 @@
+version: '3.8'
+
+services:
+  # FastAPI Application
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: docai-api
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://docai_user:docai_password@postgres:5432/docai_db
+      - DATABASE_URL_SYNC=postgresql://docai_user:docai_password@postgres:5432/docai_db
+      - REDIS_URL=redis://redis:6379/0
+    env_file:
+      - .env
+    volumes:
+      - ./storage:/app/storage
+      - ./app:/app/app
+      - ./ml:/app/ml
+      - ./llm:/app/llm
+      - ./etl:/app/etl
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - docai-network
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Celery Worker
+  celery-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: docai-celery-worker
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://docai_user:docai_password@postgres:5432/docai_db
+      - DATABASE_URL_SYNC=postgresql://docai_user:docai_password@postgres:5432/docai_db
+      - REDIS_URL=redis://redis:6379/0
+    env_file:
+      - .env
+    volumes:
+      - ./storage:/app/storage
+      - ./app:/app/app
+      - ./ml:/app/ml
+      - ./llm:/app/llm
+      - ./etl:/app/etl
+      - ./workers:/app/workers
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - docai-network
+    command: celery -A workers.celery_app worker --loglevel=info
+
+  # Celery Beat (Scheduler)
+  celery-beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: docai-celery-beat
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://docai_user:docai_password@postgres:5432/docai_db
+      - REDIS_URL=redis://redis:6379/0
+    env_file:
+      - .env
+    volumes:
+      - ./storage:/app/storage
+    depends_on:
+      - celery-worker
+    networks:
+      - docai-network
+    command: celery -A workers.celery_app beat --loglevel=info
+
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: docai-postgres
+    environment:
+      - POSTGRES_USER=docai_user
+      - POSTGRES_PASSWORD=docai_password
+      - POSTGRES_DB=docai_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docai_user -d docai_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - docai-network
+
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: docai-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - docai-network
+
+  # Streamlit UI
+  ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.ui
+    container_name: docai-ui
+    ports:
+      - "8501:8501"
+    environment:
+      - API_URL=http://api:8000
+    env_file:
+      - .env
+    volumes:
+      - ./ui:/app/ui
+    depends_on:
+      - api
+    networks:
+      - docai-network
+    command: streamlit run ui/app.py --server.port=8501 --server.address=0.0.0.0
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  docai-network:
+    driver: bridge
